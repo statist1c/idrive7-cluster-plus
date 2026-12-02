@@ -47,6 +47,8 @@ const UDS_KW_KEEP_MS = 15000;
 // While moving on EV, fall back to measured kW if the change-notified needle stops updating.
 const FASTKW_HOLD_MS = 2000;
 const MOVING_EV_UDS_KEEP_MS = 2500;
+const EGS_GEAR_DID = 0xDA2E; // GSZFBHY1 / GSZFB1: STAT_ISTGANG followed by STAT_FAHRSTUFE.
+const EGS_GEAR_KEEP_MS = 1250;
 const DSC_ECU = 0x29; // 41: G30 Brake ECU (DSC_G30N / DSC_G11 / IB_G05)
 
 function hexBytes(arr) {
@@ -62,6 +64,14 @@ function hexBytes(arr) {
 function isPositiveDid(uds, did) {
     return Boolean(Array.isArray(uds) && uds.length >= 4 &&
         uds[0] === 0x62 && uds[1] === ((did >> 8) & 0xFF) && uds[2] === (did & 0xFF));
+}
+
+function decodeEgsDriveGear(uds) {
+    if (!isPositiveDid(uds, EGS_GEAR_DID) || uds.length !== 5 || uds[4] !== 3) return null;
+    const raw = uds[3];
+    if (raw === 2) return 0; // Neutral while D is selected.
+    if (raw === 0x10) return 8;
+    return raw >= 3 && raw <= 9 ? raw - 2 : null;
 }
 
 function s16At(uds, byteOffset) {
@@ -1679,6 +1689,7 @@ class SignalHub {
                 if (gr !== undefined) this.live.actualGearT = Date.now();
                 const pg = programOf(v);
                 const prevStage = this.live.stage;
+                if (st !== undefined && st !== 'D') this.live.egsGearT = undefined;
                 if (st !== undefined) this.live.stage = st;
                 if (gr !== undefined && (gr !== this.live.actualGear || (st !== undefined && st !== prevStage))) {
                     this.live.actualGear = gr;
@@ -1692,6 +1703,7 @@ class SignalHub {
                 if (!sel) return;
                 this.live.selectionGearT = Date.now();
                 const prevStage = this.live.stage;
+                if (sel.stage !== undefined && sel.stage !== 'D') this.live.egsGearT = undefined;
                 if (sel.stage !== undefined) this.live.stage = sel.stage;
                 // This event can repeat the gear alongside other powertrain fields.
                 // Apply gear changes once so a repeated value cannot undo the other source's update.
@@ -2356,6 +2368,7 @@ class SignalHub {
         this.live.selectionGear = undefined;
         this.live.selectionGearT = undefined;
         this.live.guessedGear = undefined;
+        this.live.egsGearT = undefined;
         this.live.udsKwT = undefined;
         this.fastKw.hist.length = 0;
         if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
@@ -2440,6 +2453,8 @@ class SignalHub {
                     gear: this.live.gear !== undefined ? this.live.gear : null,
                     gearActual: this.live.actualGear,
                     gearActualAgeMs: this.live.actualGearT === undefined ? null : tNow - this.live.actualGearT,
+                    gearEgs: this.live.egsGear,
+                    gearEgsAgeMs: this.live.egsGearT === undefined ? null : tNow - this.live.egsGearT,
                     gearSelection: this.live.selectionGear,
                     gearSelectionAgeMs: this.live.selectionGearT === undefined ? null : tNow - this.live.selectionGearT,
                     needleAgeMs: this.live.needleT === undefined ? null : tNow - this.live.needleT,
@@ -2978,6 +2993,31 @@ class SignalHub {
         }, 420);
         this.timers.push(fastTimer);
 
+        const egsEcu = egsCfg.ecu || 0x18;
+        let nextGearReadMs = 0;
+        const gearTimer = setInterval(() => {
+            const now = Date.now();
+            if (this.stopped || !isEnabled() || this.isDemoActive() || this.live.carLocked ||
+                this.live.stage !== 'D' || (this.live.speedKmh || 0) < 1.5 ||
+                now < nextGearReadMs || pumping || link.silent(egsEcu)) return;
+            const settings = this.ctx.settings;
+            if (settings && settings.get('gearDisplay') === 'off') return;
+            // Give existing diagnostic work priority and keep an unanswered gear read short.
+            exclusive(async () => {
+                const reply = await link.physical(egsEcu, 0x22, [(EGS_GEAR_DID >> 8) & 0xFF, EGS_GEAR_DID & 0xFF], 300,
+                    (u) => isPositiveDid(u, EGS_GEAR_DID) || (u[0] === 0x7F && u[1] === 0x22));
+                if (this.stopped || this.live.carLocked || this.live.stage !== 'D') return;
+                const gear = decodeEgsDriveGear(reply);
+                this.live.egsGear = gear;
+                this.live.egsGearT = gear === null ? undefined : Date.now();
+                if (gear === null) nextGearReadMs = Date.now() + (reply && reply[0] === 0x7F && reply[2] === 0x31 ? 60000 : 10000);
+            }, false).catch((e) => {
+                nextGearReadMs = Date.now() + 10000;
+                this.log.warn('uds gear: ' + (e.message || e));
+            });
+        }, 400);
+        this.timers.push(gearTimer);
+
         // Slow round-robin UDS loop for SoC %, CellTemp, DME fuelRate (calibration / backup), 12V, IAT, Gearbox oil
         let dmeWasRunning = false;
         let dmeFuelCalibReads = 0;
@@ -3113,7 +3153,9 @@ class SignalHub {
         const battTempC = l.battTempC !== undefined ? l.battTempC
             : (ipcFresh && typeof this.ipc.battery === 'number' ? this.ipc.battery : (l.udsBattC !== undefined ? l.udsBattC : null));
         const program = l.mdriveProgram || l.program || 'D';
-        const gear = l.gear !== undefined ? l.gear : l.guessedGear;
+        const egsGearFresh = !l.carLocked && l.stage === 'D' && l.egsGearT !== undefined &&
+            now - l.egsGearT < EGS_GEAR_KEEP_MS;
+        const gear = egsGearFresh ? l.egsGear : (l.gear !== undefined ? l.gear : l.guessedGear);
         const gLong = l.gLong !== undefined ? l.gLong : null;
         const dscFresh = typeof this.dsc.caliperBar === 'number' && (now - (this.dsc.t || 0) < 4000 || this.dsc.caliperBar === 0);
         const onThrottle = typeof l.pedalPct === 'number' && l.pedalPct >= 4.0 && !l.absActive && l.driverBraking !== true;

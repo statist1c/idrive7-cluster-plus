@@ -540,6 +540,8 @@ function inBox(x, y, box) {
         const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         let smeSilent = false;
         let wokeCount = 0;
+        let egsGearReply = [0x62, 0xDA, 0x2E, 0x10, 3];
+        let egsGearReads = 0;
         const fakeDiag = {
             available: true,
             busy: 0,
@@ -559,6 +561,10 @@ function inBox(x, y, box) {
                     if (ecu === 7 && did === 'DD69') return [0x62, 0xDD, 0x69, 0xFF, 0xFF, 0xF0, 0x60];
                     if (ecu === 7 && did === 'DDC0') return [0x62, 0xDD, 0xC0, 0x09, 0x60, 0x09, 0xC4, 0x09, 0x92]; // avg = 24.50C
                     if (ecu === 18 && did === 'F442') return [0x62, 0xF4, 0x42, 0x37, 0x14]; // 14.100V
+                    if (ecu === 24 && did === 'DA2E') {
+                        egsGearReads++;
+                        return egsGearReply;
+                    }
                     if (ecu === 24 && did === '6000') return [0x62, 0x60, 0x00, 122]; // 82C
                     if (ecu === 18 && did === 'F40F') return [0x62, 0xF4, 0x0F, 68]; // 28C
                 }
@@ -589,6 +595,21 @@ function inBox(x, y, box) {
         const wantedJson = JSON.parse(fs.readFileSync(tmpWanted, 'utf8'));
         assert.strictEqual(wantedJson.power, true);
         assert.strictEqual(wantedJson.soc, true);
+
+        hub.live.stage = 'D';
+        hub.live.speedKmh = 45;
+        hub.live.gear = 4;
+        for (let attempt = 0; attempt < 20 && egsGearReads < 1; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        assert.strictEqual(hub.snapshot(Date.now()).gear, 8, 'EGS G8 (0x10) wins over the reported SOME/IP gear');
+        assert.strictEqual(hub.snapshot(Date.now() + 1250).gear, 4, 'expired EGS samples fall back to SOME/IP');
+        egsGearReply = [0x62, 0xDA, 0x2E, 0xFF, 3];
+        for (let attempt = 0; attempt < 20 && egsGearReads < 2; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        assert(egsGearReads >= 2, 'read the invalid gear reply');
+        assert.strictEqual(hub.snapshot(Date.now()).gear, 4, 'invalid EGS replies fall back immediately');
 
         // Car locked / shutting down: pollNow()/wakeUds() must NOT poke the bus (prevents "incorrect shutdown" faults)
         hub.live.carLocked = true;
