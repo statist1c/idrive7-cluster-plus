@@ -126,7 +126,6 @@ Cluster+ detects them automatically on next start and displays `Font: BMW TTF` i
 
 ```sh
 git submodule update --init --recursive
-npm ci
 python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --stub-sdk cluster_metrics
 node test/run_tests.js
 node bench/server.js
@@ -147,4 +146,4 @@ python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --omit-sdk c
 
 Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).
 
-External build-time dependencies (`vendor/cauliflowermossgrape-idrive7-apps` submodule and `jpeg-js` via npm) retain their respective upstream licenses when bundled into release packages.
+The vendored iDrive7 app runtime and the bundled jpeg-js 0.4.4 decoder retain their upstream licenses. The decoder licenses are included in the app NOTICE.

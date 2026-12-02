@@ -20,7 +20,6 @@ const VENDOR_FILES = {
     './cluster_render_client': path.join(VENDOR, 'apps', 'redline', 'cluster_render_client.js'),
     './redline_hud_nav': path.join(VENDOR, 'apps', 'redline', 'hud-nav.js'),
     './redline_nav': path.join(VENDOR, 'apps', 'redline', 'nav.js'),
-    './jpeg_decoder': path.join(ROOT, 'node_modules', 'jpeg-js', 'lib', 'decoder.js'),
 };
 
 // Map ./kit/* and build-time vendor/npm modules just as kit/tools/build.py packages them

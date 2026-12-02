@@ -6,8 +6,5 @@
   "scripts": {
     "build": "python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --stub-sdk cluster_metrics",
     "test": "node test/run_tests.js"
-  },
-  "devDependencies": {
-    "jpeg-js": "0.4.4"
   }
 }
