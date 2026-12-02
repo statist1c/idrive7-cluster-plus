@@ -1676,6 +1676,7 @@ class SignalHub {
                 if (!v || typeof v !== 'object') return;
                 const st = stageOf(v.statusActualStageDrive);
                 const gr = gearOf(v.statusActualGearDrive);
+                if (gr !== undefined) this.live.actualGearT = Date.now();
                 const pg = programOf(v);
                 const prevStage = this.live.stage;
                 if (st !== undefined) this.live.stage = st;
@@ -1689,6 +1690,7 @@ class SignalHub {
             DataPowerTrain2: (v) => {
                 const sel = selectionOf(v && v.statusGearSelectionDrive);
                 if (!sel) return;
+                this.live.selectionGearT = Date.now();
                 const prevStage = this.live.stage;
                 if (sel.stage !== undefined) this.live.stage = sel.stage;
                 // This event can repeat the gear alongside other powertrain fields.
@@ -2350,7 +2352,9 @@ class SignalHub {
         this.dsc.silentSince = 0;
         this.live.gear = undefined;
         this.live.actualGear = undefined;
+        this.live.actualGearT = undefined;
         this.live.selectionGear = undefined;
+        this.live.selectionGearT = undefined;
         this.live.guessedGear = undefined;
         this.live.udsKwT = undefined;
         this.fastKw.hist.length = 0;
@@ -2434,6 +2438,14 @@ class SignalHub {
                     spdKmh: this.live.speedKmh !== undefined ? Number(this.live.speedKmh.toFixed(1)) : null,
                     stage: this.live.stage || null,
                     gear: this.live.gear !== undefined ? this.live.gear : null,
+                    gearActual: this.live.actualGear,
+                    gearActualAgeMs: this.live.actualGearT === undefined ? null : tNow - this.live.actualGearT,
+                    gearSelection: this.live.selectionGear,
+                    gearSelectionAgeMs: this.live.selectionGearT === undefined ? null : tNow - this.live.selectionGearT,
+                    needleAgeMs: this.live.needleT === undefined ? null : tNow - this.live.needleT,
+                    udsAgeMs: this.live.udsKwT === undefined ? null : tNow - this.live.udsKwT,
+                    ipcKw: this.ipc.kw,
+                    ipcPowerAgeMs: this.ipc.kwT === undefined ? null : tNow - this.ipc.kwT,
                     gLong: this.live.gLong !== undefined ? Number(this.live.gLong.toFixed(3)) : null,
                     pedalPct: this.live.pedalPct !== undefined ? Number(this.live.pedalPct.toFixed(1)) : null,
                     hvKw: this.live.udsKw !== undefined ? Number(this.live.udsKw.toFixed(1)) : null,
@@ -2575,7 +2587,7 @@ class SignalHub {
         let names = [];
         try { names = fs.readdirSync(this.ipcDir); } catch (e) { names = []; }
         const found = [];
-        let kw, soc, erange, frange, batt, brakeBar;
+        let kw, kwT, soc, erange, frange, batt, brakeBar;
         for (let i = 0; i < names.length; i++) {
             const n = names[i];
             if (!/\.json$/.test(n) || /^wanted/.test(n)) continue;
@@ -2583,7 +2595,10 @@ class SignalHub {
                 const j = JSON.parse(fs.readFileSync(path.join(this.ipcDir, n), 'utf8'));
                 if (!j || typeof j.t !== 'number' || now - j.t >= IPC_STALE_MS) continue;
                 found.push(j.app || n.replace(/\.json$/, ''));
-                if (kw === undefined && j.power && !j.power.old && typeof j.power.kw === 'number') kw = j.power.kw;
+                if (j.power && !j.power.old && Number.isFinite(j.power.kw) && (kwT === undefined || j.t > kwT)) {
+                    kw = j.power.kw;
+                    kwT = j.t;
+                }
                 if (soc === undefined && j.values && j.values.soc && typeof j.values.soc.pct === 'number') soc = j.values.soc.pct;
                 if (erange === undefined && j.values && j.values.erange && typeof j.values.erange.km === 'number') erange = j.values.erange.km;
                 if (frange === undefined && j.values && j.values.frange && typeof j.values.frange.km === 'number') frange = j.values.frange.km;
@@ -2598,7 +2613,10 @@ class SignalHub {
                 if (ed && typeof ed.t === 'number' && now - ed.t < IPC_STALE_MS) {
                     const edKw = typeof ed.kwRead === 'number' && isFinite(ed.kwRead) ? ed.kwRead
                         : (typeof ed.kw === 'number' && isFinite(ed.kw) ? ed.kw : undefined);
-                    if (kw === undefined && edKw !== undefined) kw = edKw;
+                    if (kw === undefined && edKw !== undefined) {
+                        kw = edKw;
+                        kwT = ed.t;
+                    }
                     if (soc === undefined && typeof ed.soc === 'number' && isFinite(ed.soc)) soc = ed.soc;
                     if (erange === undefined && typeof ed.rangeKm === 'number' && isFinite(ed.rangeKm)) erange = ed.rangeKm;
                     if (edKw !== undefined || typeof ed.soc === 'number') {
@@ -2609,14 +2627,16 @@ class SignalHub {
         }
         this.ipc.active = found.length > 0;
         this.ipc.list = found;
+        const newPowerSample = kwT !== this.ipc.kwT;
         this.ipc.kw = kw;
+        this.ipc.kwT = kwT;
         this.ipc.soc = soc;
         this.ipc.erange = erange;
         this.ipc.frange = frange;
         this.ipc.battery = batt;
         this.ipc.brakeBar = brakeBar;
         this.ipc.t = found.length ? now : 0;
-        if (typeof kw === 'number' && isFinite(kw) && (this.live.rpm || 0) < 350) this.fastKw.reading(kw, now);
+        if (newPowerSample && kwT !== undefined && (this.live.rpm || 0) < 350) this.fastKw.reading(kw, kwT);
     }
 
     async _startUds() {
@@ -3082,8 +3102,11 @@ class SignalHub {
         const fastKwVal = isMovingForFastKw ? this.fastKw.now(now) : null;
         const udsKwKeepMs = isMovingForFastKw ? MOVING_EV_UDS_KEEP_MS : UDS_KW_KEEP_MS;
         const udsKw = l.udsKwT !== undefined && now - l.udsKwT < udsKwKeepMs ? l.udsKw : null;
-        const hvKw = (ipcFresh && typeof this.ipc.kw === 'number') ? this.ipc.kw
-            : (fastKwVal !== null ? fastKwVal : udsKw);
+        const ipcKw = ipcFresh && typeof this.ipc.kw === 'number'
+            && now - (this.ipc.kwT === undefined ? now : this.ipc.kwT) < IPC_STALE_MS ? this.ipc.kw : null;
+        // A newly reported needle can follow the pedal between eDrive's shared power samples.
+        const useNeedle = fastKwVal !== null && (ipcKw === null || l.needleT > this.ipc.kwT);
+        const hvKw = useNeedle ? fastKwVal : (ipcKw !== null ? ipcKw : udsKw);
         const soc = (ipcFresh && typeof this.ipc.soc === 'number') ? this.ipc.soc
             : (l.udsSoc !== undefined ? l.udsSoc
                 : (l.someipSocPct !== undefined ? l.someipSocPct : null));

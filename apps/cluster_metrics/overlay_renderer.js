@@ -642,7 +642,8 @@ class OverlayRenderer {
             iw: opts.w,
             ih: opts.h,
             visible: opts.visible !== false,
-            contend: opts.contend !== undefined ? opts.contend : true,
+            // Let the factory UI keep the panel while it owns the slot.
+            contend: opts.contend !== undefined ? opts.contend : opts.target !== 'panel',
         });
         if (!ref) return null;
         const entry = {

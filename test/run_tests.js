@@ -667,6 +667,13 @@ function inBox(x, y, box) {
             hub.ipc.active = true;
             hub.ipc.kw = 8;
             assert.strictEqual(hub.snapshot(now + 2500).hvKw, 8);
+            hub.ipc.kwT = now;
+            hub.live.needleT = now + 2400;
+            hub.fastKw.needle(40, 0, hub.live.needleT);
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, hub.fastKw.now(now + 2500));
+            hub.ipc.kwT = now + 2500;
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, 8);
+            assert.strictEqual(hub.snapshot(now + 5500).hvKw, null);
             hub.ipc.active = false;
             watches['de.bmw.infrastructure.VehicleCondition'].VehicleCondition('STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG');
             assert.strictEqual(hub.snapshot(now + 2500).carLocked, true);
@@ -778,6 +785,8 @@ function inBox(x, y, box) {
         await wait(60);
 
         assert.strictEqual(recorded.layers.filter((l) => l.target === 'panel').length, 7, 'default PHEV panel_only must activate 5 outer zones + hv_soc_gauge + right_widget');
+        assert(recorded.layers.filter((l) => l.target === 'panel').every((l) => l.contend === 0),
+            'all panel layers must let factory screens keep the slot');
         assert(rDefault.layerCount() <= 16);
         assert(rDefault.pixelBytesTotal() < 3.5 * 1024 * 1024);
 
