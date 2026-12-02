@@ -161,7 +161,10 @@ function createBackgroundRuntime(bg) {
         }
     }
 
-    const hub = new SignalHub(bg);
+    const liveFrameIntervalMs = 50;
+    let liveFrameTimer = null;
+    let lastTickMs = 0;
+    const hub = new SignalHub(bg, { onLiveSample: scheduleLiveFrame });
     const effTracker = new EfficiencyTracker();
     const profileEval = new VehicleProfile();
     let appVersion = '';
@@ -220,6 +223,7 @@ function createBackgroundRuntime(bg) {
         },
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
+            lastTickMs = now;
             const model = state.computeModel(now);
             const locked = Boolean(model.telemetry && model.telemetry.carLocked);
             if (locked !== wasLocked) {
@@ -253,11 +257,29 @@ function createBackgroundRuntime(bg) {
         },
         cleanup() {
             clearInterval(timer);
+            clearTimeout(liveFrameTimer);
             syncLaneAnimTimer(false);
             hub.stop();
             renderer.close();
         },
     };
+
+    function scheduleLiveFrame() {
+        if (liveFrameTimer || hub.stopped || hub.live.carLocked || settings.get('enabled') === false) return;
+        // Coalesce bursts, including a frame already rendered by the regular or lane-animation tick.
+        liveFrameTimer = setTimeout(renderLiveFrame, Math.max(0, liveFrameIntervalMs - (Date.now() - lastTickMs)));
+    }
+
+    function renderLiveFrame() {
+        liveFrameTimer = null;
+        if (hub.stopped || hub.live.carLocked || settings.get('enabled') === false) return;
+        const now = Date.now();
+        if (now - lastTickMs < liveFrameIntervalMs) {
+            scheduleLiveFrame();
+            return;
+        }
+        try { state.tick(now, false); } catch (e) { log.warn('live tick: ' + (e.message || e)); }
+    }
 
     let laneAnimTimer = null;
     function syncLaneAnimTimer(active) {

@@ -928,6 +928,32 @@ function inBox(x, y, box) {
             assert(cellsUpdated.STATUS_SUMMARY, 'STATUS_SUMMARY native row must populate on MAIN');
             assert(cellsUpdated.TAB_GENERAL && cellsUpdated.TAB_CLUSTER && cellsUpdated.TAB_HUD, 'MAIN 3 setting category tabs must populate');
 
+            const runtime = hu.ctx.background;
+            const renderer = runtime.renderer;
+            const originalRender = renderer.render;
+            const liveFrames = [];
+            renderer.render = (model) => liveFrames.push(model.telemetry.gear);
+            try {
+                runtime.tick(Date.now(), false);
+                liveFrames.length = 0;
+                const vehicleInfo = 'de.bmw.infrastructure.VehicleInformation';
+                for (const gear of ['G3', 'G4', 'G5']) {
+                    hu.feed(vehicleInfo, 'statusGearboxDrive', { statusActualGearDrive: gear, statusActualStageDrive: 'D' });
+                }
+                assert.deepStrictEqual(liveFrames, [], 'telemetry callbacks must not render synchronously');
+                await wait(95);
+                assert.deepStrictEqual(liveFrames, [5], 'a burst must render the latest gear before the periodic tick');
+
+                hu.feed(vehicleInfo, 'statusGearboxDrive', { statusActualGearDrive: 'G6', statusActualStageDrive: 'D' });
+                const condition = 'de.bmw.infrastructure.VehicleCondition';
+                hu.feed(condition, 'VehicleCondition', 'STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG');
+                await wait(70);
+                assert.deepStrictEqual(liveFrames, [5], 'a pending live frame must not render in standby');
+                hu.feed(condition, 'VehicleCondition', 'FAHREN');
+            } finally {
+                renderer.render = originalRender;
+            }
+
             // Navigate across General, Cluster, and HUD screens and exercise switches/checkboxes/dropdowns
             hu.ui.comp('TAB_GENERAL').emit('action', {});
             await wait(20);
