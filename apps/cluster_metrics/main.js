@@ -161,16 +161,14 @@ function createBackgroundRuntime(bg) {
         }
     }
 
-    const liveFrameIntervalMs = 50;
-    let liveFrameTimer = null;
-    let lastTickMs = 0;
-    const hub = new SignalHub(bg, { onLiveSample: scheduleLiveFrame });
+    const hub = new SignalHub(bg);
     const effTracker = new EfficiencyTracker();
     const profileEval = new VehicleProfile();
     let appVersion = '';
     try { appVersion = require('./app.json').version || ''; } catch (e) { try { appVersion = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'app-spec.json'), 'utf8')).version || ''; } catch (e2) { /* unknown */ } }
     const renderer = new OverlayRenderer({ log, dataDir, appVersion, logFile: require('path').join(dataDir || '.', 'cluster_metrics.log') });
     let prevEnabled = settings.get('enabled') !== false;
+    let timer = null;
     let rendererActive = false; // whether we currently hold the cluster-render link (dropped while locked)
     let wasLocked = null, parkedBeatT = 0; // sleep diagnostics in the log (read back via the QR log)
 
@@ -223,7 +221,6 @@ function createBackgroundRuntime(bg) {
         },
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
-            lastTickMs = now;
             const model = state.computeModel(now);
             const locked = Boolean(model.telemetry && model.telemetry.carLocked);
             if (locked !== wasLocked) {
@@ -243,12 +240,9 @@ function createBackgroundRuntime(bg) {
                 // holds the KOMBI's secure-ethernet path awake ("no sleep in parking state"). The link
                 // comes back on unlock; the data hub has already stopped its SOME/IP + UDS traffic.
                 if (rendererActive) { try { renderer.close(); } catch (e) { /* idempotent */ } rendererActive = false; }
-                syncLaneAnimTimer(false);
             } else {
                 if (!rendererActive) { try { renderer.connect(); } catch (e) { /* idempotent */ } rendererActive = true; }
                 renderer.render(model, settings.values, now);
-                const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
-                syncLaneAnimTimer(animating);
             }
             if (typeof state.onUiTick === 'function') {
                 state.onUiTick(model, now, Boolean(forceUi));
@@ -256,43 +250,11 @@ function createBackgroundRuntime(bg) {
             return model;
         },
         cleanup() {
-            clearInterval(timer);
-            clearTimeout(liveFrameTimer);
-            syncLaneAnimTimer(false);
+            clearTimeout(timer);
             hub.stop();
             renderer.close();
         },
     };
-
-    function scheduleLiveFrame() {
-        if (liveFrameTimer || hub.stopped || hub.live.carLocked || settings.get('enabled') === false) return;
-        // Coalesce bursts, including a frame already rendered by the regular or lane-animation tick.
-        liveFrameTimer = setTimeout(renderLiveFrame, Math.max(0, liveFrameIntervalMs - (Date.now() - lastTickMs)));
-    }
-
-    function renderLiveFrame() {
-        liveFrameTimer = null;
-        if (hub.stopped || hub.live.carLocked || settings.get('enabled') === false) return;
-        const now = Date.now();
-        if (now - lastTickMs < liveFrameIntervalMs) {
-            scheduleLiveFrame();
-            return;
-        }
-        try { state.tick(now, false); } catch (e) { log.warn('live tick: ' + (e.message || e)); }
-    }
-
-    let laneAnimTimer = null;
-    function syncLaneAnimTimer(active) {
-        if (active && !laneAnimTimer) {
-            laneAnimTimer = setInterval(() => {
-                try { state.tick(Date.now(), false); } catch (e) { log.warn('anim tick: ' + (e.message || e)); }
-            }, 50);
-            if (laneAnimTimer && typeof laneAnimTimer.unref === 'function') laneAnimTimer.unref();
-        } else if (!active && laneAnimTimer) {
-            clearInterval(laneAnimTimer);
-            laneAnimTimer = null;
-        }
-    }
 
     hub.start();
     // The cluster-render link is opened lazily by the first unlocked tick (and dropped while locked),
@@ -312,10 +274,18 @@ function createBackgroundRuntime(bg) {
         state.tick(Date.now(), true);
     });
 
-    const timer = setInterval(() => {
-        try { state.tick(Date.now(), false); } catch (e) { log.warn('tick: ' + (e.message || e)); }
-    }, 250);
+    function scheduleTick() {
+        if (hub.stopped) return;
+        // Update the whole display at the former lane-animation cadence while active.
+        const active = !hub.live.carLocked && settings.get('enabled') !== false;
+        timer = setTimeout(() => {
+            try { state.tick(Date.now(), false); } catch (e) { log.warn('tick: ' + (e.message || e)); }
+            scheduleTick();
+        }, active ? 50 : 250);
+    }
+
     state.tick(Date.now(), false);
+    scheduleTick();
 
     return state;
 }

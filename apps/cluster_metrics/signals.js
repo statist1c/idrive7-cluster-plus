@@ -1557,12 +1557,6 @@ class SignalHub {
         this._lastWantedWrite = 0;
     }
 
-    _notifyLiveSample() {
-        if (!this.stopped && !this.live.carLocked && typeof this.opts.onLiveSample === 'function') {
-            this.opts.onLiveSample();
-        }
-    }
-
     start() {
         const cfg = (this.ctx.spec && this.ctx.spec.config) || {};
         const S = cfg.scaling || {};
@@ -1594,13 +1588,11 @@ class SignalHub {
             statusEngineSpeed2: (v) => {
                 const val = sc('rpm', v && v.actualValueRPMEngineCrankshaft);
                 if (val !== null) {
-                    const changed = this.live.rpm !== val;
                     this.live.rpm = val;
                     markReal();
                     const g = this.guess.feed(val, this.live.speedKmh);
                     if (g !== null) this.live.guessedGear = g;
                     else if ((this.live.speedKmh || 0) < 3) this.live.guessedGear = undefined;
-                    if (changed) this._notifyLiveSample();
                 }
             },
             statusEngineTemperature: (v) => {
@@ -1625,13 +1617,11 @@ class SignalHub {
             statusCarSpeed2: (v) => {
                 const val = sc('speed', v && v.speedVehicleCentreOfGravity);
                 if (val !== null) {
-                    const changed = this.live.speedKmh !== val;
                     this.live.speedKmh = val;
                     markReal();
                     const g = this.guess.feed(this.live.rpm, val);
                     if (g !== null) this.live.guessedGear = g;
                     else if (val < 3) this.live.guessedGear = undefined;
-                    if (changed) this._notifyLiveSample();
                 }
             },
             highVoltageStorageInfoToExternal: (v) => {
@@ -1688,22 +1678,18 @@ class SignalHub {
                 const gr = gearOf(v.statusActualGearDrive);
                 const pg = programOf(v);
                 const prevStage = this.live.stage;
-                const prevGear = this.live.gear;
                 if (st !== undefined) this.live.stage = st;
                 if (gr !== undefined && (gr !== this.live.actualGear || (st !== undefined && st !== prevStage))) {
                     this.live.actualGear = gr;
                     this.live.gear = gr;
                 }
-                const programChanged = pg !== undefined && pg !== this.live.program;
                 if (pg !== undefined) this.live.program = pg;
                 markReal();
-                if (programChanged || this.live.stage !== prevStage || this.live.gear !== prevGear) this._notifyLiveSample();
             },
             DataPowerTrain2: (v) => {
                 const sel = selectionOf(v && v.statusGearSelectionDrive);
                 if (!sel) return;
                 const prevStage = this.live.stage;
-                const prevGear = this.live.gear;
                 if (sel.stage !== undefined) this.live.stage = sel.stage;
                 // This event can repeat the gear alongside other powertrain fields.
                 // Apply gear changes once so a repeated value cannot undo the other source's update.
@@ -1712,7 +1698,6 @@ class SignalHub {
                     if (sel.stage !== undefined) this.live.gear = sel.gear;
                 }
                 markReal();
-                if (this.live.stage !== prevStage || this.live.gear !== prevGear) this._notifyLiveSample();
             },
         });
 
@@ -1781,7 +1766,6 @@ class SignalHub {
                     this.live.needleT = Date.now();
                     this.fastKw.needle(d, r, this.live.needleT);
                     markReal();
-                    this._notifyLiveSample();
                 }
             },
             statusChargeOfBatteryHybrid: (v) => {
@@ -2625,7 +2609,6 @@ class SignalHub {
         }
         this.ipc.active = found.length > 0;
         this.ipc.list = found;
-        const powerChanged = this.ipc.kw !== kw;
         this.ipc.kw = kw;
         this.ipc.soc = soc;
         this.ipc.erange = erange;
@@ -2634,7 +2617,6 @@ class SignalHub {
         this.ipc.brakeBar = brakeBar;
         this.ipc.t = found.length ? now : 0;
         if (typeof kw === 'number' && isFinite(kw) && (this.live.rpm || 0) < 350) this.fastKw.reading(kw, now);
-        if (powerChanged) this._notifyLiveSample();
     }
 
     async _startUds() {
@@ -2749,7 +2731,6 @@ class SignalHub {
                 }
                 this.uds.smeAnswered = true;
                 if (!this.lastRealSignalT) this.lastRealSignalT = now;
-                this._notifyLiveSample();
             }
         }, true);
 

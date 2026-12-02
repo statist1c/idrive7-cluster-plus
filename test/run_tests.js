@@ -932,23 +932,28 @@ function inBox(x, y, box) {
             const renderer = runtime.renderer;
             const originalRender = renderer.render;
             const liveFrames = [];
-            renderer.render = (model) => liveFrames.push(model.telemetry.gear);
+            renderer.render = (model) => liveFrames.push([model.telemetry.gear, model.telemetry.oilTempC]);
             try {
-                runtime.tick(Date.now(), false);
-                liveFrames.length = 0;
                 const vehicleInfo = 'de.bmw.infrastructure.VehicleInformation';
                 for (const gear of ['G3', 'G4', 'G5']) {
                     hu.feed(vehicleInfo, 'statusGearboxDrive', { statusActualGearDrive: gear, statusActualStageDrive: 'D' });
                 }
+                const cds = 'de.bmw.infotainment.vehicle.CDS';
+                hu.feed(cds, 'statusEngineTemperature', { temperatureEngineOilDrive: 100 });
                 assert.deepStrictEqual(liveFrames, [], 'telemetry callbacks must not render synchronously');
-                await wait(95);
-                assert.deepStrictEqual(liveFrames, [5], 'a burst must render the latest gear before the periodic tick');
+                await wait(110);
+                assert.deepStrictEqual(liveFrames[0], [5, 52], 'the first fast frame must show the latest gear and temperature');
 
-                hu.feed(vehicleInfo, 'statusGearboxDrive', { statusActualGearDrive: 'G6', statusActualStageDrive: 'D' });
+                liveFrames.length = 0;
+                hu.feed(cds, 'statusEngineTemperature', { temperatureEngineOilDrive: 110 });
+                await wait(110);
+                assert.deepStrictEqual(liveFrames[0], [5, 62], 'a temperature change alone must appear at the fast cadence');
+
+                liveFrames.length = 0;
                 const condition = 'de.bmw.infrastructure.VehicleCondition';
                 hu.feed(condition, 'VehicleCondition', 'STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG');
-                await wait(70);
-                assert.deepStrictEqual(liveFrames, [5], 'a pending live frame must not render in standby');
+                await wait(110);
+                assert.deepStrictEqual(liveFrames, [], 'the fast cycle must not render in standby');
                 hu.feed(condition, 'VehicleCondition', 'FAHREN');
             } finally {
                 renderer.render = originalRender;
@@ -1035,7 +1040,10 @@ function inBox(x, y, box) {
             hu.feed('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: 0 });
             hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', { statusActualGearDrive: 'G5', statusActualStageDrive: 'D' });
             hu.feed('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', { temperatureEngineDrive: 74 + 48, temperatureEngineOilDrive: 52 + 48 });
-            await wait(620);
+            // IPC discovery and the throttled diagnostics row tick on independent schedules.
+            for (let attempt = 0; attempt < 20 && !cellsUpdated.DIAG_BATTERY.Text2ndRow.includes('74.0%'); attempt++) {
+                await wait(50);
+            }
             assert(cellsUpdated.DIAG_BATTERY.Text2ndRow.indexOf('74.0%') >= 0, 'DIAG_BATTERY must show live 74.0% SoC');
             assert.strictEqual(errors.length, 0, 'runtime interactions must produce zero errors: ' + errors.join('; '));
         } finally {
