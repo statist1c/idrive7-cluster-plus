@@ -44,10 +44,9 @@ const EDRIVE_SHARED_DEFAULT = '/tmp/mgu-edrive.json';
 const PROBE_LOG_DEFAULT = '/tmp/cluster-metrics-probe.log';
 const PROBE_MAX_BYTES = 64 * 1024;
 const UDS_KW_KEEP_MS = 15000;
-// The eDRIVE needle (statusPowerRelativHybrid) is change-notified: when power is steady it stops arriving for many
-// seconds, so a short staleness gate drops the fast kW onto the ~2 Hz UDS V*I reads mid-cruise (laggy). Hold a
-// steady needle this long before falling back, matching eDrive Live's fastkw.js. The RLS fit window stays tight.
-const FASTKW_HOLD_MS = 30000;
+// While moving on EV, fall back to measured kW if the change-notified needle stops updating.
+const FASTKW_HOLD_MS = 2000;
+const MOVING_EV_UDS_KEEP_MS = 2500;
 const DSC_ECU = 0x29; // 41: G30 Brake ECU (DSC_G30N / DSC_G11 / IB_G05)
 
 function hexBytes(arr) {
@@ -183,7 +182,6 @@ class FastKw {
     now(tMs) {
         if (this.n < 3 || !this.hist.length) return null;
         const h = this.hist[this.hist.length - 1];
-        // change-notified needle: a steady one is still current, so hold it far longer than the old 2 s gate
         if (tMs - h[0] > FASTKW_HOLD_MS) return null;
         return this.theta[0] * h[1] - this.theta[1] * h[2] + this.theta[2];
     }
@@ -1679,16 +1677,26 @@ class SignalHub {
                 const st = stageOf(v.statusActualStageDrive);
                 const gr = gearOf(v.statusActualGearDrive);
                 const pg = programOf(v);
+                const prevStage = this.live.stage;
                 if (st !== undefined) this.live.stage = st;
-                if (gr !== undefined) this.live.gear = gr;
+                if (gr !== undefined && (gr !== this.live.actualGear || (st !== undefined && st !== prevStage))) {
+                    this.live.actualGear = gr;
+                    this.live.gear = gr;
+                }
                 if (pg !== undefined) this.live.program = pg;
                 markReal();
             },
             DataPowerTrain2: (v) => {
                 const sel = selectionOf(v && v.statusGearSelectionDrive);
                 if (!sel) return;
+                const prevStage = this.live.stage;
                 if (sel.stage !== undefined) this.live.stage = sel.stage;
-                if (sel.gear !== undefined) this.live.gear = sel.gear;
+                // This event can repeat the gear alongside other powertrain fields.
+                // Apply gear changes once so a repeated value cannot undo the other source's update.
+                if (sel.gear !== this.live.selectionGear || (sel.stage !== undefined && sel.stage !== prevStage)) {
+                    this.live.selectionGear = sel.gear;
+                    if (sel.stage !== undefined) this.live.gear = sel.gear;
+                }
                 markReal();
             },
         });
@@ -2340,6 +2348,12 @@ class SignalHub {
         if (this.probe) this.probe.untilMs = 0;
         this.uds.smeSilentSince = 0;
         this.dsc.silentSince = 0;
+        this.live.gear = undefined;
+        this.live.actualGear = undefined;
+        this.live.selectionGear = undefined;
+        this.live.guessedGear = undefined;
+        this.live.udsKwT = undefined;
+        this.fastKw.hist.length = 0;
         if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
         // Tear down every optional SOME/IP watcher now that we are locked (syncDemand sees carLocked).
         this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
@@ -2639,7 +2653,7 @@ class SignalHub {
             while (queue.length && !this.stopped) {
                 const job = queue.shift();
                 try {
-                    job.res(await job.fn());
+                    job.res(this.live.carLocked ? undefined : await job.fn());
                 } catch (e) {
                     job.rej(e);
                 } finally {
@@ -2702,7 +2716,9 @@ class SignalHub {
                     hvV = this.live.lscVolts;
                 }
             }
+            if (this.stopped || this.live.carLocked) return;
             const hvI = await this.readers.sme.value('hvI', fastHvIList);
+            if (this.stopped || this.live.carLocked) return;
             if (typeof hvV === 'number' && typeof hvI === 'number') {
                 const sign = typeof cfg.powerSign === 'number' ? cfg.powerSign : -1;
                 const kw = (hvV * hvI / 1000) * sign;
@@ -3064,9 +3080,10 @@ class SignalHub {
         const speedKmh = l.speedKmh !== undefined ? l.speedKmh : null;
         const isMovingForFastKw = l.stage !== 'P' && speedKmh !== null && speedKmh >= 1.5 && (l.rpm || 0) < 350;
         const fastKwVal = isMovingForFastKw ? this.fastKw.now(now) : null;
+        const udsKwKeepMs = isMovingForFastKw ? MOVING_EV_UDS_KEEP_MS : UDS_KW_KEEP_MS;
+        const udsKw = l.udsKwT !== undefined && now - l.udsKwT < udsKwKeepMs ? l.udsKw : null;
         const hvKw = (ipcFresh && typeof this.ipc.kw === 'number') ? this.ipc.kw
-            : (fastKwVal !== null ? fastKwVal
-                : (l.udsKw !== undefined && now - (l.udsKwT || 0) < UDS_KW_KEEP_MS ? l.udsKw : null));
+            : (fastKwVal !== null ? fastKwVal : udsKw);
         const soc = (ipcFresh && typeof this.ipc.soc === 'number') ? this.ipc.soc
             : (l.udsSoc !== undefined ? l.udsSoc
                 : (l.someipSocPct !== undefined ? l.someipSocPct : null));

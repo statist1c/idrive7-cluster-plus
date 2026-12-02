@@ -534,9 +534,8 @@ function inBox(x, y, box) {
         fkw.needle(20, 0, 2600);
         const estKw = fkw.now(2700);
         assert(typeof estKw === 'number' && estKw > 12 && estKw < 19, 'FastKw expected ~15.6 kW, got ' + estKw);
-        // Change-notified needle: a steady needle keeps driving fast kW well past the old 2 s gate, then falls back
-        assert(typeof fkw.now(2600 + 20000) === 'number', 'FastKw must hold a steady needle through steady cruise');
-        assert.strictEqual(fkw.now(2600 + 31000), null, 'FastKw must fall back to UDS once the needle hold expires');
+        assert(typeof fkw.now(4600) === 'number', 'brief notification gaps retain the needle estimate');
+        assert.strictEqual(fkw.now(4601), null, 'an old needle must yield to the UDS fallback');
 
         const tmpWanted = path.join(os.tmpdir(), 'edrive-wanted-' + process.pid + '.json');
         const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
@@ -601,6 +600,9 @@ function inBox(x, y, box) {
         assert.strictEqual(wokeCount, wokeBeforeLock, 'no ECU wake may be issued while carLocked');
         hub.goQuiet();
         assert.strictEqual(hub.probe.untilMs, 0, 'goQuiet must stop any running probe');
+        const sentBeforeStandby = fakeDiag.stats.sent;
+        await new Promise((resolve) => setTimeout(resolve, 550));
+        assert.strictEqual(fakeDiag.stats.sent, sentBeforeStandby, 'periodic timers must send no UDS in standby');
         hub.live.carLocked = false;
 
         hub.stop();
@@ -614,6 +616,66 @@ function inBox(x, y, box) {
         assert(Math.abs(snap.v12 - 14.1) < 0.05, 'expected UDS 12V 14.1V, got ' + snap.v12);
         assert.strictEqual(snap.gearboxOilC, 82);
         assert.strictEqual(snap.iatC, 28);
+    });
+
+    await test('Moving EV uses fresh power and repeated gearbox fields cannot roll back a shift', () => {
+        const watches = {};
+        const hub = new SignalHub({
+            settings: { get: (key) => key === 'demo' ? 'off' : undefined },
+            signals: { watch(iface, instance, handlers) { watches[iface] = handlers; } },
+        }, { noDiag: true });
+        hub.start();
+        try {
+            const gearbox = watches['de.bmw.infrastructure.VehicleInformation'];
+            const actual = (gear, stage = 'D') => gearbox.statusGearboxDrive({
+                statusActualStageDrive: stage, statusActualGearDrive: gear,
+            });
+            const selection = (value) => gearbox.DataPowerTrain2({ statusGearSelectionDrive: value });
+
+            selection('_3');
+            assert.strictEqual(hub.snapshot(Date.now()).gear, 3);
+            actual('G4');
+            selection('_3');
+            assert.strictEqual(hub.snapshot(Date.now()).gear, 4);
+            selection('_5');
+            actual('G4');
+            selection('NP');
+            assert.strictEqual(hub.snapshot(Date.now()).gear, 5);
+            selection('P');
+            assert.strictEqual(hub.snapshot(Date.now()).stage, 'P');
+            assert.strictEqual(hub.snapshot(Date.now()).gear, 0);
+            selection('_3');
+            assert.strictEqual(hub.snapshot(Date.now()).gear, 3);
+
+            const now = Date.now();
+            hub.live.speedKmh = 60;
+            hub.live.rpm = 0;
+            hub.fastKw.needle(20, 0, now - 2100);
+            hub.fastKw.reading(16, now - 1800);
+            hub.fastKw.reading(16, now - 1700);
+            hub.fastKw.reading(16, now - 1600);
+            assert(hub.fastKw.now(now - 101) !== null);
+            hub.live.udsKw = 12;
+            hub.live.udsKwT = now;
+            assert.strictEqual(hub.snapshot(now).hvKw, 12);
+            const eff = new EfficiencyTracker().update(hub.snapshot(now), now);
+            assert.strictEqual(eff.evInstKmPerKwh, 5);
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, null);
+            hub.live.udsKw = 20;
+            hub.live.udsKwT = now + 2500;
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, 20);
+
+            hub.ipc.active = true;
+            hub.ipc.kw = 8;
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, 8);
+            hub.ipc.active = false;
+            watches['de.bmw.infrastructure.VehicleCondition'].VehicleCondition('STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG');
+            assert.strictEqual(hub.snapshot(now + 2500).carLocked, true);
+            assert.strictEqual(hub.snapshot(now + 2500).gear, null);
+            assert.strictEqual(hub.snapshot(now + 2500).hvKw, null);
+        } finally {
+            hub.stop();
+        }
     });
 
     /* 10. Live Binary Socket Protocol: Default 0x203 Active + Legacy 0x202 Power-Gauge Conflict Guard */
