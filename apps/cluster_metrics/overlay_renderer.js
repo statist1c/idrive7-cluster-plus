@@ -576,6 +576,8 @@ class OverlayRenderer {
         this.refused = [];
         this.wazeShowing = false;
         this.lastWazeCheck = 0;
+        this.nextStockMenuCheck = 0;
+        this.stockMenuUntil = 0;
         this.slotStatus = inspectClusterSlotConfig(this.confDir);
         this.bytesSent = 0;
         this.lastHudNavKey = '';
@@ -705,6 +707,21 @@ class OverlayRenderer {
             }
             this.log.info('cluster-render ready (panelSlot=' + this.slotStatus.panelSlot + ', canPanel=' + this.canUsePanel() + ')');
         });
+        cr.on('status', (status) => {
+            // KOMBI reports phone pop-ups in 0x321 and selection lists in 0x322.
+            if (typeof status !== 'string') return;
+            const occupied = status.split(/\r?\n/).some((line) => {
+                const slot = /^slot\s+0x32[12]\s+(?:status\s+)?\d+\s*:\s*(.*)$/i.exec(line.trim());
+                if (!slot) return false;
+                return slot[1].split(',').some((entry) => {
+                    const row = /0x([0-9a-f]+)\s+class\s+\d+\s+map\s+[12]\b/i.exec(entry);
+                    // Navigation scene IDs are not factory pop-ups.
+                    return row && parseInt(row[1], 16) !== 0 &&
+                        !/^0*1000(?:20[01]|21[01]|30[01]|31[0-4]|360)$/i.test(row[1]);
+                });
+            });
+            if (occupied) this.stockMenuUntil = Date.now() + 4500;
+        });
         cr.on('disconnected', () => {
             this.ready = false;
             this.connected = false;
@@ -776,7 +793,11 @@ class OverlayRenderer {
             if (clusterSlotMode === 'map_only') {
                 showMapOverlay = wazeOn;
             } else {
-                panelAllowed = canPanel;
+                if (canPanel && this.ready && this.cr && typeof this.cr.status === 'function' && now >= this.nextStockMenuCheck) {
+                    this.nextStockMenuCheck = now + 250;
+                    this.cr.status();
+                }
+                panelAllowed = canPanel && now >= this.stockMenuUntil;
                 showMapOverlay = !canPanel && s.fallbackMapBar !== false && wazeOn;
             }
         }
@@ -889,7 +910,7 @@ class OverlayRenderer {
             subCol = COL.softBlue;
         } else {
             hero = profile.isEv
-                ? formatEvEff(eff.evKmPerKwh, units)
+                ? formatEvEff(eff.evKmPerKwh, units, eff.evKwhPer100km)
                 : formatFuelEff(eff.fuelLPer100km, eff.isDfco, units);
             heroCol = profile.mode === 'ev_regen' ? COL.cyan : COL.white;
             heroUnitCol = profile.isEv ? COL.softBlue : COL.white;
@@ -1194,7 +1215,15 @@ class OverlayRenderer {
                 this._setVisible('right_widget', false);
             }
         } else {
-            PANEL_ALL_LAYERS.forEach((n) => this._setVisible(n, false));
+            PANEL_ALL_LAYERS.forEach((n) => {
+                const layer = this.layers[n];
+                if (now < this.stockMenuUntil && layer && this.cr && typeof this.cr.drop === 'function') {
+                    this.cr.drop(layer.ref);
+                    delete this.layers[n];
+                } else {
+                    this._setVisible(n, false);
+                }
+            });
         }
 
         // 2a. HUD FULL-WIDTH TOP-ROW ROAD + HIGHWAY EXIT BADGE BANNER (544x38 at x=132..676, y=100..138)
@@ -2192,6 +2221,8 @@ class OverlayRenderer {
         }
         this.connected = false;
         this.ready = false;
+        this.nextStockMenuCheck = 0;
+        this.stockMenuUntil = 0;
         this.lastHudNavKey = '';
         this.lastHudRoadKey = '';
         this.lastRightWidgetKey = '';

@@ -158,6 +158,11 @@ function inBox(x, y, box) {
         const cruising = eff.update({ speedKmh: 72, rpm: 0, engineOn: false, hvKw: 12.0 }, t + 1000);
         assert(Math.abs(cruising.evKmPerKwh - 6.0) < 0.05, 'expected 6.0 km/kWh, got ' + cruising.evKmPerKwh);
 
+        const coasting = eff.update({ speedKmh: 72, engineOn: false, hvKw: -4 }, t + 1500);
+        assert.strictEqual(unitsMod.formatEvEff(coasting.evKmPerKwh, unitsMod.METRIC_PRESET, coasting.evKwhPer100km).value, '0.0');
+        const lowPower = eff.update({ speedKmh: 60, engineOn: false, hvKw: 1.2 }, t + 1600);
+        assert.strictEqual(unitsMod.formatEvEff(lowPower.evKmPerKwh, unitsMod.METRIC_PRESET, lowPower.evKwhPer100km).value, '2.0');
+
         const stopped = eff.update({ speedKmh: 0, rpm: 0, engineOn: false, hvKw: 1.6 }, t + 2000);
         assert.strictEqual(stopped.evKmPerKwh, null, 'stopped at 0 mph must return null so UI shows --- mi/kWh');
 
@@ -603,6 +608,7 @@ function inBox(x, y, box) {
             await new Promise((resolve) => setTimeout(resolve, 50));
         }
         assert.strictEqual(hub.snapshot(Date.now()).gear, 8, 'EGS G8 (0x10) wins over the reported SOME/IP gear');
+        assert.strictEqual(hub.snapshot(Date.now()).gearSource, 'EGS');
         assert.strictEqual(hub.snapshot(Date.now() + 1250).gear, 4, 'expired EGS samples fall back to SOME/IP');
         egsGearReply = [0x62, 0xDA, 0x2E, 0xFF, 3];
         for (let attempt = 0; attempt < 20 && egsGearReads < 2; attempt++) {
@@ -810,7 +816,16 @@ function inBox(x, y, box) {
             'all panel layers must let factory screens keep the slot');
         assert(rDefault.layerCount() <= 16);
         assert(rDefault.pixelBytesTotal() < 3.5 * 1024 * 1024);
+        rDefault.cr.emit('status', 'slot 0x322 status 2: 0x1000251 class 0 map 1');
+        assert(rDefault.stockMenuUntil > Date.now(), 'a mapped stock selection list reserves time for the factory UI');
 
+
+        rDefault.render(modelA, { enabled: true }, 5100);
+        assert(!rDefault.layers.right_widget, 'stock list drops the right widget with the rest of the panel');
+        rDefault.stockMenuUntil = 0;
+        rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5000);
+        await wait(40);
+        assert.strictEqual(rDefault.layers.right_widget.visible, true, 'panel resumes after the stock list hold');
         const firstFrames = recorded.frames.length;
         rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5250);
         await wait(40);

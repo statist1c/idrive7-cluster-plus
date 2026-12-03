@@ -151,7 +151,7 @@ function formatTemp(degC, units) {
     return { value: rounded, unit: '\u00B0' + u, text: rounded + '\u00B0' + u };
 }
 
-function formatEvEff(kmPerKwh, units) {
+function formatEvEff(kmPerKwh, units, kwhPer100km) {
     const mode = (units && units.evEffUnit) || 'mi_kwh';
     const labelMap = {
         mi_kwh: 'mi/kWh',
@@ -159,6 +159,9 @@ function formatEvEff(kmPerKwh, units) {
         wh_mi: 'Wh/mi',
     };
     const unitLabel = labelMap[mode] || 'mi/kWh';
+    if (mode === 'kwh_100km' && Number.isFinite(kwhPer100km)) {
+        return { value: Math.min(999.9, kwhPer100km).toFixed(1), unit: unitLabel };
+    }
     if (typeof kmPerKwh !== 'number' || !isFinite(kmPerKwh) || kmPerKwh <= 0) {
         return { value: '---', unit: unitLabel };
     }

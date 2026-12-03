@@ -610,7 +610,7 @@ mgu.run({
             setTwoRow(
                 'DIAG_CHASSIS',
                 'Gearbox & Friction Brake',
-                'Gear: ' + gearDesc + ' | Brake: ' + brakeDesc
+                'Gear: ' + gearDesc + (t.gearSource ? ' [' + t.gearSource + ']' : '') + ' | Brake: ' + brakeDesc
             );
 
             const v12Parts = [];

@@ -121,7 +121,9 @@ class EfficiencyTracker {
 
         // 1) Raw instantaneous EV efficiency (returns null when stopped so UI displays '--- mi/kWh')
         let evInstKmPerKwh = null;
+        let evKwhPer100km = null;
         if (!engineOn && hvKw !== null && speedKmh > 1.5) {
+            evKwhPer100km = Math.max(0, hvKw) * 100 / speedKmh;
             evInstKmPerKwh = hvKw > 0.1 ? clamp(speedKmh / hvKw, 0.8, 19.0) : 19.0;
         }
         const evKmPerKwh = evInstKmPerKwh;
@@ -142,6 +144,7 @@ class EfficiencyTracker {
         return {
             evKmPerKwh,
             evInstKmPerKwh,
+            evKwhPer100km,
             fuelLPer100km,
             fuelInstLPer100km,
             lPerHour,

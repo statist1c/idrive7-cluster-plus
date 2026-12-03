@@ -2122,10 +2122,11 @@ class SignalHub {
         // Start demand-gated optional SOME/IP watchers (GapVehicleAhead, Climate2, MediaTracker, NavTracker)
         this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
 
-        // Poll /dev/shm/cluster-info every 500 ms and cooperatively signal /tmp/mgu-edrive-wanted.json
+        // Poll /dev/shm/cluster-info every 200 ms and cooperatively signal /tmp/mgu-edrive-wanted.json
         const ipcTimer = setInterval(() => {
+            if (this.live.carLocked) return;
             try { this._scanIpc(); } catch (e) { this.log.warn('ipc: ' + (e.message || e)); }
-        }, 500);
+        }, 200);
         this.timers.push(ipcTimer);
         try { this._scanIpc(); } catch (e) { /* ignore initial */ }
 
@@ -2371,6 +2372,7 @@ class SignalHub {
         this.live.egsGearT = undefined;
         this.live.udsKwT = undefined;
         this.fastKw.hist.length = 0;
+        this.ipc.active = false;
         if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
         // Tear down every optional SOME/IP watcher now that we are locked (syncDemand sees carLocked).
         this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
@@ -2995,18 +2997,19 @@ class SignalHub {
 
         const egsEcu = egsCfg.ecu || 0x18;
         let nextGearReadMs = 0;
+        let gearPending = false;
+        const wantGear = () => !this.stopped && isEnabled() && !this.isDemoActive() && !this.live.carLocked &&
+            this.live.stage === 'D' && (this.live.speedKmh || 0) >= 1.5 &&
+            (!this.ctx.settings || this.ctx.settings.get('gearDisplay') !== 'off');
         const gearTimer = setInterval(() => {
-            const now = Date.now();
-            if (this.stopped || !isEnabled() || this.isDemoActive() || this.live.carLocked ||
-                this.live.stage !== 'D' || (this.live.speedKmh || 0) < 1.5 ||
-                now < nextGearReadMs || pumping || link.silent(egsEcu)) return;
-            const settings = this.ctx.settings;
-            if (settings && settings.get('gearDisplay') === 'off') return;
-            // Give existing diagnostic work priority and keep an unanswered gear read short.
+            if (gearPending || Date.now() < nextGearReadMs || !wantGear() || link.silent(egsEcu)) return;
+            gearPending = true;
+            // Keep one request pending. Skipping busy ticks could repeatedly miss every gap between HV and DSC reads.
             exclusive(async () => {
+                if (!wantGear() || link.silent(egsEcu)) return;
                 const reply = await link.physical(egsEcu, 0x22, [(EGS_GEAR_DID >> 8) & 0xFF, EGS_GEAR_DID & 0xFF], 300,
                     (u) => isPositiveDid(u, EGS_GEAR_DID) || (u[0] === 0x7F && u[1] === 0x22));
-                if (this.stopped || this.live.carLocked || this.live.stage !== 'D') return;
+                if (!wantGear()) return;
                 const gear = decodeEgsDriveGear(reply);
                 this.live.egsGear = gear;
                 this.live.egsGearT = gear === null ? undefined : Date.now();
@@ -3014,7 +3017,7 @@ class SignalHub {
             }, false).catch((e) => {
                 nextGearReadMs = Date.now() + 10000;
                 this.log.warn('uds gear: ' + (e.message || e));
-            });
+            }).then(() => { gearPending = false; });
         }, 400);
         this.timers.push(gearTimer);
 
@@ -3200,6 +3203,7 @@ class SignalHub {
             speedKmh: l.speedKmh !== undefined ? l.speedKmh : null,
             rpm: l.rpm !== undefined ? l.rpm : 0,
             gear: gear !== undefined ? gear : null,
+            gearSource: egsGearFresh ? 'EGS' : (l.gear !== undefined ? 'SOME/IP' : (gear !== undefined ? 'estimated' : null)),
             stage: l.stage || null,
             program,
             hvKw,
