@@ -820,12 +820,17 @@ function inBox(x, y, box) {
         assert(rDefault.stockMenuUntil > Date.now(), 'a mapped stock selection list reserves time for the factory UI');
 
 
-        rDefault.render(modelA, { enabled: true }, 5100);
-        assert(!rDefault.layers.right_widget, 'stock list drops the right widget with the rest of the panel');
+        const gearLayer = rDefault.layers.gear_d;
+        const consumptionLayer = rDefault.layers.below_speed;
+        rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5100);
+        assert(!rDefault.layers.right_widget, 'stock list drops the overlapping right widget');
+        assert.strictEqual(rDefault.layers.gear_d, gearLayer, 'gear keeps its existing layer during the stock list');
+        assert.strictEqual(rDefault.layers.below_speed, consumptionLayer, 'consumption keeps its existing layer during the stock list');
+        assert(gearLayer.visible && consumptionLayer.visible, 'gear and consumption remain visible during the stock list');
         rDefault.stockMenuUntil = 0;
         rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5000);
         await wait(40);
-        assert.strictEqual(rDefault.layers.right_widget.visible, true, 'panel resumes after the stock list hold');
+        assert.strictEqual(rDefault.layers.right_widget.visible, true, 'right widget resumes after the stock list hold');
         const firstFrames = recorded.frames.length;
         rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5250);
         await wait(40);

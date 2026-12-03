@@ -797,7 +797,7 @@ class OverlayRenderer {
                     this.nextStockMenuCheck = now + 250;
                     this.cr.status();
                 }
-                panelAllowed = canPanel && now >= this.stockMenuUntil;
+                panelAllowed = canPanel;
                 showMapOverlay = !canPanel && s.fallbackMapBar !== false && wazeOn;
             }
         }
@@ -888,7 +888,8 @@ class OverlayRenderer {
             this._bcBase = curBcStep;
         }
         const activeAlert = (rawAlert && !this._alertDismissed) ? rawAlert : null;
-        const rightWidgetPage = !panelAllowed ? 'off'
+        const stockMenuOpen = now < this.stockMenuUntil;
+        const rightWidgetPage = !panelAllowed || stockMenuOpen ? 'off'
             : (activeAlert ? 'tpms' : resolveRightWidgetPage(s, media, isCharging, this._bcBase));
 
         let hero;
@@ -1211,19 +1212,15 @@ class OverlayRenderer {
                 }
                 this._setVisible('right_widget', true);
                 this._upload('right_widget');
+            } else if (stockMenuOpen && this.layers.right_widget && this.cr && typeof this.cr.drop === 'function') {
+                // Remove the overlapping widget without releasing the other instruments.
+                this.cr.drop(this.layers.right_widget.ref);
+                delete this.layers.right_widget;
             } else {
                 this._setVisible('right_widget', false);
             }
         } else {
-            PANEL_ALL_LAYERS.forEach((n) => {
-                const layer = this.layers[n];
-                if (now < this.stockMenuUntil && layer && this.cr && typeof this.cr.drop === 'function') {
-                    this.cr.drop(layer.ref);
-                    delete this.layers[n];
-                } else {
-                    this._setVisible(n, false);
-                }
-            });
+            PANEL_ALL_LAYERS.forEach((n) => this._setVisible(n, false));
         }
 
         // 2a. HUD FULL-WIDTH TOP-ROW ROAD + HIGHWAY EXIT BADGE BANNER (544x38 at x=132..676, y=100..138)
